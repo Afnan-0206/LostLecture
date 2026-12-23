@@ -129,7 +129,7 @@ LostLecture/
 ### 2. Quick Setup & Seed
 ```bash
 # Clone the repository
-git clone <repo-url>
+git clone https://github.com/Afnan-0206/LostLecture.git
 cd LostLecture
 
 # Install dependencies

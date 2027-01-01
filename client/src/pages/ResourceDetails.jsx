@@ -1,3 +1,4 @@
+import ResourceAccessButton from '../components/resources/ResourceAccessButton';
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
@@ -281,22 +282,10 @@ const ResourceDetails = () => {
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold text-slate-900">Lecture Document Preview</h2>
-          <InteractiveHoverButton
-            href={resource.resourceUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            size="sm"
-            variant="outline"
-            text="Open in New Tab"
-            icon={<ExternalLink className="w-3.5 h-3.5" />}
-          />
+          <ResourceAccessButton resource={resource} variant="outline"/>
         </div>
 
-        <DocumentViewer
-          resourceUrl={resource.resourceUrl}
-          title={resource.title}
-          type={resource.type}
-        />
+        <DocumentViewer resource={resource}/>
       </div>
 
       {/* AI Study Assistant Drawer */}

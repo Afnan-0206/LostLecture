@@ -1,17 +1,27 @@
 import mongoose from 'mongoose';
+import fs from 'node:fs';
+import path from 'node:path';
 import Resource from '../models/Resource.js';
 import Subject from '../models/Subject.js';
 import Bookmark from '../models/Bookmark.js';
 import ApiError from '../utils/ApiError.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
-import { processFileUpload } from '../middleware/uploadMiddleware.js';
+import { publicResource, publicResources, visibilityFilter, visibleResource, isLegacyExternalUpload } from '../utils/resourceVisibility.js';
+import { processFileUpload, safeDeleteUpload, uploadDir, uploadStorageReady } from '../middleware/uploadMiddleware.js';
 
 // Helper to escape user-provided strings before constructing regular expressions
 export const escapeRegex = (str) => {
   if (typeof str !== 'string') return '';
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 };
+
+function validExternalUrl(value) {
+  try {
+    const url = new URL(value);
+    return typeof value === 'string' && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+  } catch { return false; }
+}
 
 const ALLOWED_RESOURCE_TYPES = [
   'PDF',
@@ -150,7 +160,7 @@ export const getResources = asyncHandler(async (req, res) => {
     Resource.countDocuments(query),
     Resource.find(query)
       .populate('subject', 'name code semester')
-      .populate('uploadedBy', 'name email department semester role')
+      .populate('uploadedBy', 'name role')
       .sort(sortOption)
       .skip(skip)
       .limit(limitNum)
@@ -169,7 +179,7 @@ export const getResources = asyncHandler(async (req, res) => {
   const enhancedResources = resources.map((r) => {
     const upvotesArr = r.upvotes || [];
     return {
-      ...r,
+      ...publicResource(r),
       isBookmarked: bookmarkedIds.has(r._id.toString()),
       hasUpvoted: userIdStr ? upvotesArr.some((uid) => uid.toString() === userIdStr) : false,
       upvoteCount: r.upvoteCount || upvotesArr.length || 0,
@@ -205,9 +215,9 @@ export const getResourceById = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findById(id.trim())
+  const resource = await visibleResource(id.trim(), req.user)
     .populate('subject', 'name code semester description')
-    .populate('uploadedBy', 'name email department semester role');
+    .populate('uploadedBy', 'name role');
 
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
@@ -225,7 +235,7 @@ export const getResourceById = asyncHandler(async (req, res) => {
     hasUpvoted = !!userUpvote;
   }
 
-  const data = resource.toObject();
+  const data = publicResource(resource);
   data.isBookmarked = isBookmarked;
   data.hasUpvoted = hasUpvoted;
   data.upvoteCount = resource.upvoteCount || resource.upvotes?.length || 0;
@@ -237,6 +247,8 @@ export const getResourceById = asyncHandler(async (req, res) => {
 // @route   POST /api/resources
 // @access  Private
 export const createResource = asyncHandler(async (req, res) => {
+  let persisted = false;
+  try {
   const { title, description, subject, semester, unit, isPYQ, type, tags, resourceUrl } = req.body;
 
   // Validate subject ID is a valid string ObjectId to prevent operator injection
@@ -256,12 +268,13 @@ export const createResource = asyncHandler(async (req, res) => {
 
   // Handle file upload if present
   if (req.file) {
-    const uploadResult = await processFileUpload(req.file);
+    const uploadResult = await processFileUpload(req.file, { privateStorage: true });
     finalUrl = uploadResult.url;
     filePublicId = uploadResult.publicId;
     fileName = uploadResult.fileName;
   }
 
+  if (!req.file && finalUrl && !validExternalUrl(finalUrl)) throw new ApiError(400, 'Use a valid HTTP or HTTPS resource URL.');
   if (!finalUrl) {
     throw new ApiError(400, 'Please provide an external resource URL or upload a file.');
   }
@@ -306,19 +319,24 @@ export const createResource = asyncHandler(async (req, res) => {
     upvoteCount: 0,
   });
 
+  persisted = true;
   const populated = await Resource.findById(resource._id)
     .populate('subject', 'name code semester')
-    .populate('uploadedBy', 'name email department');
+    .populate('uploadedBy', 'name role');
 
   res.status(201).json(
     new ApiResponse(
       201,
-      populated,
+      publicResource(populated),
       isDirectPublish
         ? 'Resource uploaded and published directly!'
         : 'Resource submitted successfully! Awaiting administrator review.'
     )
   );
+  } catch (error) {
+    if (!persisted && req.file?.path) safeDeleteUpload(req.file.path);
+    throw error;
+  }
 });
 
 // @desc    Update resource details
@@ -330,7 +348,7 @@ export const updateResource = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findById(id.trim());
+  const resource = await visibleResource(id.trim(), req.user);
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }
@@ -342,6 +360,8 @@ export const updateResource = asyncHandler(async (req, res) => {
     throw new ApiError(403, 'You are not authorized to update this resource.');
   }
 
+  const previousLocalUpload=localUploadName(resource.resourceUrl);
+  const previousUrl=resource.resourceUrl;
   const {
     title,
     description,
@@ -375,7 +395,12 @@ export const updateResource = asyncHandler(async (req, res) => {
   if (type && typeof type === 'string' && ALLOWED_RESOURCE_TYPES.includes(type.trim())) {
     resource.type = type.trim();
   }
-  if (resourceUrl && typeof resourceUrl === 'string') resource.resourceUrl = resourceUrl.trim();
+  if (resourceUrl && typeof resourceUrl === 'string' && resourceUrl !== resource.resourceUrl) {
+    if (!validExternalUrl(resourceUrl)) throw new ApiError(400, 'Use a valid HTTP or HTTPS resource URL.');
+    resource.resourceUrl = resourceUrl.trim();
+    resource.filePublicId = null;
+    resource.fileName = null;
+  }
 
   if (tags) {
     if (typeof tags === 'string') {
@@ -391,12 +416,17 @@ export const updateResource = asyncHandler(async (req, res) => {
     if (verificationStatus && typeof verificationStatus === 'string') resource.verificationStatus = verificationStatus;
   }
 
+  // Edits to student material need moderation again.
+  if (!isAdmin) { resource.status = 'pending'; resource.verificationStatus = 'unverified'; }
   const updated = await resource.save();
+  if (previousLocalUpload && updated.resourceUrl !== previousUrl && !(await Resource.exists({resourceUrl:previousUrl}))) {
+    safeDeleteUpload(path.join(uploadDir,previousLocalUpload));
+  }
   const populated = await Resource.findById(updated._id)
     .populate('subject', 'name code semester')
-    .populate('uploadedBy', 'name email department');
+    .populate('uploadedBy', 'name role');
 
-  res.status(200).json(new ApiResponse(200, populated, 'Resource updated successfully'));
+  res.status(200).json(new ApiResponse(200, publicResource(populated), 'Resource updated successfully'));
 });
 
 // @desc    Delete resource
@@ -408,7 +438,7 @@ export const deleteResource = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findById(id.trim());
+  const resource = await visibleResource(id.trim(), req.user);
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }
@@ -424,6 +454,9 @@ export const deleteResource = asyncHandler(async (req, res) => {
     Bookmark.deleteMany({ resource: resource._id }),
     resource.deleteOne(),
   ]);
+  if (localUploadName(resource.resourceUrl) && !(await Resource.exists({resourceUrl: resource.resourceUrl}))) {
+    safeDeleteUpload(path.join(uploadDir, localUploadName(resource.resourceUrl)));
+  }
 
   res.status(200).json(new ApiResponse(200, null, 'Resource deleted successfully'));
 });
@@ -437,8 +470,8 @@ export const incrementViewCount = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findByIdAndUpdate(
-    id.trim(),
+  const resource = await Resource.findOneAndUpdate(
+    { _id: id.trim(), ...visibilityFilter(req.user) },
     { $inc: { views: 1 } },
     { new: true }
   ).select('views');
@@ -459,7 +492,7 @@ export const toggleUpvote = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findById(id.trim());
+  const resource = await visibleResource(id.trim(), req.user);
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }
@@ -499,5 +532,39 @@ export const getMyContributions = asyncHandler(async (req, res) => {
     .populate('subject', 'name code semester')
     .sort({ createdAt: -1 });
 
-  res.status(200).json(new ApiResponse(200, contributions, 'My contributions'));
+  res.status(200).json(new ApiResponse(200, contributions.map(publicResource), 'My contributions'));
+});
+
+// Private local file delivery; only approved or owner/admin resources are visible.
+// Never serve files from unrecognized paths or symlinks.
+function localUploadName(url) {
+  const match = typeof url === 'string' && /^\/uploads\/([A-Za-z0-9_-]+\.(?:pdf|docx?|pptx?|txt|zip))$/i.exec(url);
+  return match ? match[1] : null;
+}
+export const downloadResourceFile = asyncHandler(async (req, res) => {
+  const name = localUploadName('/uploads/' + req.params.filename);
+  if (!name) throw new ApiError(404, 'File not found');
+  const resource = await Resource.findOne({resourceUrl:'/uploads/' + name, ...visibilityFilter(req.user)}).select('fileName filePublicId resourceUrl');
+  if (!resource || isLegacyExternalUpload(resource)) throw new ApiError(404,'File not found');
+  if (!uploadStorageReady()) throw new ApiError(503,'Private upload storage is unavailable.');
+  const root = path.resolve(uploadDir);
+  const safeRoot = root.endsWith(path.sep) ? root : root + path.sep;
+  const file = path.resolve(root,name);
+  if (!file.startsWith(safeRoot)) throw new ApiError(404,'File not found');
+  if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) throw new ApiError(404, 'File not found');
+  const realRoot = fs.realpathSync(root) + path.sep;
+  const realFile = fs.realpathSync(file);
+  if (!realFile.startsWith(realRoot)) throw new ApiError(404, 'File not found');
+  res.set('Cache-Control','private, no-store');
+  res.set('X-Content-Type-Options','nosniff');
+  res.download(realFile,resource.fileName || name);
+});
+
+export const downloadResourceById = asyncHandler(async (req,res,next) => {
+  const resource=await visibleResource(req.params.id,req.user);
+  if (!resource || isLegacyExternalUpload(resource)) throw new ApiError(404,'File not found');
+  const filename=localUploadName(resource.resourceUrl);
+  if (!filename) throw new ApiError(404,'File not found');
+  req.params.filename=filename;
+  return downloadResourceFile(req,res,next);
 });

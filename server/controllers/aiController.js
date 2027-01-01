@@ -1,4 +1,5 @@
 import Resource from '../models/Resource.js';
+import { publicResource, visibilityFilter, visibleResource } from '../utils/resourceVisibility.js';
 import ApiError from '../utils/ApiError.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
@@ -76,7 +77,7 @@ const generateAcademicQuiz = (resource) => {
 // @route   GET /api/resources/:id/ai-summary
 // @access  Public
 export const getAiSummary = asyncHandler(async (req, res) => {
-  const resource = await Resource.findById(req.params.id).populate('subject', 'name code');
+  const resource = await visibleResource(req.params.id, req.user).populate('subject', 'name code');
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }
@@ -148,7 +149,7 @@ Return only valid JSON without markdown wrapping.`;
 // @route   GET /api/resources/:id/ai-quiz
 // @access  Public
 export const getAiQuiz = asyncHandler(async (req, res) => {
-  const resource = await Resource.findById(req.params.id).populate('subject', 'name code');
+  const resource = await visibleResource(req.params.id, req.user).populate('subject', 'name code');
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }

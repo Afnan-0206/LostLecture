@@ -1,5 +1,6 @@
 import Report from '../models/Report.js';
 import Resource from '../models/Resource.js';
+import { publicResource, visibilityFilter, visibleResource } from '../utils/resourceVisibility.js';
 import ApiError from '../utils/ApiError.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
@@ -11,7 +12,7 @@ export const createReport = asyncHandler(async (req, res) => {
   const { resourceId } = req.params;
   const { reason, description } = req.body;
 
-  const resource = await Resource.findById(resourceId);
+  const resource = await visibleResource(resourceId, req.user);
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }
@@ -56,9 +57,9 @@ export const createReport = asyncHandler(async (req, res) => {
 // @access  Private
 export const getMyReports = asyncHandler(async (req, res) => {
   const reports = await Report.find({ reportedBy: req.user._id })
-    .populate('resource', 'title resourceUrl type subject')
+    .populate({path:'resource', select:'title resourceUrl type subject filePublicId', match:visibilityFilter(req.user)})
     .sort({ createdAt: -1 });
 
-  res.status(200).json(new ApiResponse(200, reports, 'My submitted reports'));
+  res.status(200).json(new ApiResponse(200, reports.map(report=>({...report.toObject(),resource:publicResource(report.resource)})), 'My submitted reports'));
 });
 

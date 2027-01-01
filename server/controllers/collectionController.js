@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import Resource from '../models/Resource.js';
+import { publicResources, publicResource } from '../utils/resourceVisibility.js';
 import Collection from '../models/Collection.js';
 import Subject from '../models/Subject.js';
 import ApiError from '../utils/ApiError.js';
@@ -35,10 +37,10 @@ export const getCollections = asyncHandler(async (req, res) => {
   const collections = await Collection.find(query)
     .populate('subject', 'name code semester')
     .populate('createdBy', 'name role department')
-    .populate('resources', 'title type semester resourceUrl views')
+    .populate({path:'resources', match:publicResources, select:'title type semester resourceUrl views filePublicId'})
     .sort({ createdAt: -1 });
 
-  res.status(200).json(new ApiResponse(200, collections, 'Collections retrieved'));
+  res.status(200).json(new ApiResponse(200, collections.map(c=>({...c.toObject(),resources:c.resources.map(publicResource)})), 'Collections retrieved'));
 });
 
 // @desc    Get single collection details
@@ -55,17 +57,19 @@ export const getCollectionById = asyncHandler(async (req, res) => {
     .populate('createdBy', 'name role department')
     .populate({
       path: 'resources',
+      match: publicResources,
+      select:'title type semester resourceUrl views subject uploadedBy filePublicId',
       populate: [
         { path: 'subject', select: 'name code' },
         { path: 'uploadedBy', select: 'name' },
       ],
     });
 
-  if (!collection) {
+  if (!collection || !collection.isPublic) {
     throw new ApiError(404, 'Collection not found');
   }
 
-  res.status(200).json(new ApiResponse(200, collection, 'Collection details'));
+  res.status(200).json(new ApiResponse(200, {...collection.toObject(),resources:collection.resources.map(publicResource)}, 'Collection details'));
 });
 
 // @desc    Create a new study collection / survival pack
@@ -104,6 +108,7 @@ export const createCollection = asyncHandler(async (req, res) => {
       .map((r) => new mongoose.Types.ObjectId(r.trim()));
   }
 
+  cleanResources = (await Resource.find({_id:{$in:cleanResources}, ...publicResources}).select('_id')).map(resource => resource._id);
   const collection = await Collection.create({
     title: title.trim(),
     description: typeof description === 'string' ? description.trim() : '',

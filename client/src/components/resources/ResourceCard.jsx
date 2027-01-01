@@ -1,3 +1,4 @@
+import ResourceAccessButton from './ResourceAccessButton';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -229,16 +230,7 @@ const ResourceCard = ({ resource, onBookmarkChange }) => {
               <Flag className="w-3.5 h-3.5" />
             </button>
 
-            <InteractiveHoverButton
-              href={resource.resourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={handleResourceOpen}
-              size="sm"
-              variant="primary"
-              text="Open"
-              icon={<ExternalLink className="w-3 h-3" />}
-            />
+            <ResourceAccessButton resource={resource} onOpen={handleResourceOpen}/>
           </div>
         </div>
       </div>

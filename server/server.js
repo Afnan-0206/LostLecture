@@ -5,7 +5,9 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
-import path from 'path';
+import { optionalAuth } from './middleware/authMiddleware.js';
+import { uploadStorageReady } from './middleware/uploadMiddleware.js';
+import { downloadResourceFile } from './controllers/resourceController.js';
 
 // Database & Seed
 import connectDB from './config/db.js';
@@ -130,7 +132,7 @@ app.use(cookieParser());
 app.use(csrfProtection);
 
 // Static Uploads Folder (protected by globalLimiter upstream)
-app.use('/uploads', express.static(path.resolve('uploads')));
+app.get('/uploads/:filename', optionalAuth, downloadResourceFile);
 
 // General API Route Limiter
 const apiLimiter = rateLimit({
@@ -171,6 +173,7 @@ app.get('/api/health', (req, res) => {
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
       environment: process.env.NODE_ENV || 'development',
+      privateUploadsReady: uploadStorageReady(),
     },
   });
 });

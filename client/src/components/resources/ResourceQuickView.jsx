@@ -1,3 +1,4 @@
+import ResourceAccessButton from './ResourceAccessButton';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import DocumentViewer from './DocumentViewer';
@@ -90,11 +91,7 @@ export default function ResourceQuickView({ resource, isOpen, onClose, onBookmar
 
           {/* Embedded Document Viewer Preview */}
           <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-            <DocumentViewer
-              resourceUrl={resource.resourceUrl}
-              title={resource.title}
-              type={resource.type}
-            />
+            <DocumentViewer resource={resource}/>
           </div>
 
           {/* Meta Information Bar */}
@@ -123,15 +120,7 @@ export default function ResourceQuickView({ resource, isOpen, onClose, onBookmar
           </Link>
 
           <div className="flex items-center gap-2.5">
-            <InteractiveHoverButton
-              href={resource.resourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              size="sm"
-              variant="primary"
-              text="Open Original Document"
-              icon={<ExternalLink className="w-3.5 h-3.5" />}
-            />
+            <ResourceAccessButton resource={resource}/>
           </div>
         </div>
       </div>

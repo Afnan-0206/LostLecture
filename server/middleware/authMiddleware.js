@@ -42,3 +42,35 @@ export const protect = asyncHandler(async (req, res, next) => {
     throw new ApiError(401, 'Invalid or expired authentication token. Please log in again.');
   }
 });
+
+// Optional auth middleware for getResources to attach req.user if token is present
+export const optionalAuth = (req, res, next) => {
+  let token;
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+    token = req.headers.authorization.split(' ')[1];
+  } else if (req.cookies && req.cookies.lostlecture_token) {
+    token = decryptCookieToken(req.cookies.lostlecture_token);
+  }
+
+  if (!token) {
+    return next();
+  }
+
+  try {
+    const decoded = jwt.verify(
+      token,
+      process.env.JWT_SECRET || 'lostlecture_secret_dev_key_fallback_123456789'
+    );
+    User.findById(decoded.id)
+      .select('-passwordHash')
+      .then((user) => {
+        if (user && user.isActive) {
+          req.user = user;
+        }
+        next();
+      })
+      .catch(() => next());
+  } catch (err) {
+    next();
+  }
+};

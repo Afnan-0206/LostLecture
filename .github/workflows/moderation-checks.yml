@@ -1,0 +1,41 @@
+name: Moderation visibility
+on:
+  pull_request:
+    paths:
+      - 'server/**'
+      - 'client/**'
+      - '.github/workflows/moderation-checks.yml'
+permissions:
+  contents: read
+jobs:
+  moderation:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: server
+    env:
+      NODE_ENV: test
+      MODERATION_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/lostlecture_moderation_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/moderationVisibility.test.js tests/moderationMongo.test.js tests/pathTraversal.test.js
+      - run: npm ci --ignore-scripts
+        working-directory: client
+      - run: npm run build
+        working-directory: client

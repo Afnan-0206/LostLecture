@@ -1,3 +1,4 @@
+import ResourceAccessButton from '../components/resources/ResourceAccessButton';
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
@@ -152,15 +153,7 @@ const MyContributions = () => {
                     </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end gap-2">
-                        <a
-                          href={item.resourceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition"
-                          title="Open link"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
+                        <ResourceAccessButton resource={item} variant="outline"/>
                         <button
                           onClick={() => setDeleteId(item._id)}
                           className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"

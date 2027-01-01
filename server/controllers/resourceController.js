@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import fs from 'node:fs';
+import path from 'node:path';
 import Resource from '../models/Resource.js';
 import Subject from '../models/Subject.js';
 import Bookmark from '../models/Bookmark.js';
@@ -6,7 +8,7 @@ import ApiError from '../utils/ApiError.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { publicResource, publicResources, visibilityFilter, visibleResource } from '../utils/resourceVisibility.js';
-import { processFileUpload, safeDeleteUpload } from '../middleware/uploadMiddleware.js';
+import { processFileUpload, safeDeleteUpload, uploadDir } from '../middleware/uploadMiddleware.js';
 
 // Helper to escape user-provided strings before constructing regular expressions
 export const escapeRegex = (str) => {
@@ -346,7 +348,7 @@ export const updateResource = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findById(id.trim());
+  const resource = await visibleResource(id.trim(), req.user);
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }
@@ -429,7 +431,7 @@ export const deleteResource = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findById(id.trim());
+  const resource = await visibleResource(id.trim(), req.user);
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }
@@ -445,6 +447,9 @@ export const deleteResource = asyncHandler(async (req, res) => {
     Bookmark.deleteMany({ resource: resource._id }),
     resource.deleteOne(),
   ]);
+  if (localUploadName(resource.resourceUrl) && !(await Resource.exists({resourceUrl: resource.resourceUrl}))) {
+    safeDeleteUpload(path.join(uploadDir, localUploadName(resource.resourceUrl)));
+  }
 
   res.status(200).json(new ApiResponse(200, null, 'Resource deleted successfully'));
 });
@@ -521,4 +526,21 @@ export const getMyContributions = asyncHandler(async (req, res) => {
     .sort({ createdAt: -1 });
 
   res.status(200).json(new ApiResponse(200, contributions.map(publicResource), 'My contributions'));
+});
+
+// Private local file delivery; only approved or owner/admin resources are visible.
+// Never serve files from unrecognized paths or symlinks.
+function localUploadName(url) {
+  const match = typeof url === 'string' && /^\/uploads\/([A-Za-z0-9_-]+\.(?:pdf|docx?|pptx?|txt|zip))$/i.exec(url);
+  return match ? match[1] : null;
+}
+export const downloadResourceFile = asyncHandler(async (req, res) => {
+  const name = localUploadName('/uploads/' + req.params.filename);
+  if (!name) throw new ApiError(404, 'File not found');
+  const resource = await Resource.findOne({resourceUrl:'/uploads/' + name, ...visibilityFilter(req.user)}).select('fileName');
+  const file = path.join(uploadDir,name);
+  if (!resource || !fs.existsSync(file) || !fs.lstatSync(file).isFile()) throw new ApiError(404, 'File not found');
+  res.set('Cache-Control','private, no-store');
+  res.set('X-Content-Type-Options','nosniff');
+  res.download(file,resource.fileName || name);
 });

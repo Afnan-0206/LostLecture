@@ -53,3 +53,34 @@ test('resource endpoint role matrix: hidden review state is never returned to a 
     }
   }
 });
+
+
+test('private download handler verifies moderation, no-store attachment and denies orphan files', async t => {
+  const { downloadResourceFile } = await import('../controllers/resourceController.js');
+  const { uploadDir, safeDeleteUpload } = await import('../middleware/uploadMiddleware.js');
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const owner = new mongoose.Types.ObjectId(), stranger = new mongoose.Types.ObjectId();
+  const actors = {owner:{_id:owner,role:'student'},stranger:{_id:stranger,role:'student'},admin:{_id:stranger,role:'admin'}};
+  const filenames = ['approved','pending','rejected','orphan'].map(status=>({status,name:'synthetic-'+status+'-'+Date.now()+'.txt'}));
+  for(const {name} of filenames){await fs.writeFile(path.join(uploadDir,name),'synthetic document');}
+  t.after(()=>filenames.forEach(({name})=>safeDeleteUpload(path.join(uploadDir,name))));
+  t.mock.method(Resource,'findOne',q=>{
+    const row=filenames.find(x=>'/uploads/'+x.name===q.resourceUrl && x.status!=='orphan');
+    const visible=row && (row.status==='approved'||(!q.status && (!q.$or||q.$or.some(x=>String(x.uploadedBy)===String(owner)))));
+    return {select:async()=>visible?{fileName:'synthetic.txt'}:null};
+  });
+  const app=express();
+  app.use((req,res,next)=>{req.user=actors[req.headers['x-actor']];next();});
+  app.get('/uploads/:filename',downloadResourceFile);app.use(errorHandler);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>server.close());
+  for(const actor of ['anonymous','owner','stranger','admin']){
+    for(const {status,name} of filenames){
+      const permitted=status!=='orphan' && (status==='approved'||actor==='owner'||actor==='admin');
+      const response=await fetch('http://127.0.0.1:'+server.address().port+'/uploads/'+name,{headers:{'x-actor':actor}});
+      assert.equal(response.status,permitted?200:404,actor+' '+status);
+      if(permitted){assert.equal(await response.text(),'synthetic document');assert.match(response.headers.get('content-disposition'),/^attachment/);assert.match(response.headers.get('cache-control'),/no-store/);}
+    }
+  }
+});

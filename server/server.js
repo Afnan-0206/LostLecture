@@ -6,6 +6,11 @@ import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import path from 'path';
+import fs from 'fs';
+import Resource from './models/Resource.js';
+import { optionalAuth } from './middleware/authMiddleware.js';
+import { visibilityFilter } from './utils/resourceVisibility.js';
+import asyncHandler from './utils/asyncHandler.js';
 
 // Database & Seed
 import connectDB from './config/db.js';
@@ -130,7 +135,16 @@ app.use(cookieParser());
 app.use(csrfProtection);
 
 // Static Uploads Folder (protected by globalLimiter upstream)
-app.use('/uploads', express.static(path.resolve('uploads')));
+app.get('/uploads/:filename', optionalAuth, asyncHandler(async (req, res) => {
+  const name = req.params.filename;
+  if (!/^[A-Za-z0-9_-]+\.(pdf|docx?|pptx?|txt|zip)$/i.test(name)) throw new ApiError(404, 'File not found');
+  const resource = await Resource.findOne({resourceUrl: '/uploads/' + name, ...visibilityFilter(req.user)});
+  const file = path.join(path.resolve('uploads'), name);
+  if (!resource || !fs.existsSync(file) || !fs.lstatSync(file).isFile()) throw new ApiError(404, 'File not found');
+  res.set('Cache-Control', 'private, no-store');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.download(file, resource.fileName || name);
+}));
 
 // General API Route Limiter
 const apiLimiter = rateLimit({

@@ -56,3 +56,7 @@ Additional tests under `server/tests/` cover auth, CSRF, query injection, rate l
 ## Deployment and limitations
 
 The previously documented endpoints are [frontend](https://lostlecture.pages.dev/) and [API health check](https://lostlecture-2.onrender.com/api/health). Their current operational status is not guaranteed by this README. Do not deploy until auth, moderation, upload handling, durable storage and public response privacy are reviewed; no claim of independent security certification is made. AI availability depends on provider configuration, and the app is not a substitute for course materials.
+
+### Resource visibility and file storage
+
+The public library and public collections expose approved resources only. A signed-in contributor can review their own pending or rejected submissions; administrators can review all submissions. Resource detail, bookmarks, comments, vote/view and AI study endpoints use the same moderation policy. Editing a resource as a student returns it to review. New uploads stay on the backend and require an authorized resource lookup for download. Use persistent private disk storage; this avoids publishing an unreviewed Cloudinary URL. Existing public Cloudinary assets and previously shared external URLs cannot be revoked by this application alone: audit those separately and move assets to private storage before relying on confidentiality. File checks are format gates, not malware scanning; do not present uploaded files as guaranteed safe.

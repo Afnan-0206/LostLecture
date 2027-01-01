@@ -36,7 +36,7 @@ const fileFilter = (req, file, cb) => {
   const ext = path.extname(file.originalname).toLowerCase();
   const allowedExts = ['.pdf', '.doc', '.docx', '.ppt', '.pptx', '.txt', '.zip'];
 
-  if (ALLOWED_MIME_TYPES.includes(file.mimetype) || allowedExts.includes(ext)) {
+  if (ALLOWED_MIME_TYPES.includes(file.mimetype) && allowedExts.includes(ext) && ({'.pdf':'application/pdf','.doc':'application/msword','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.ppt':'application/vnd.ms-powerpoint','.pptx':'application/vnd.openxmlformats-officedocument.presentationml.presentation','.txt':'text/plain','.zip':'application/zip'})[ext] === file.mimetype) {
     cb(null, true);
   } else {
     cb(
@@ -160,7 +160,7 @@ export const safeDeleteUpload = (filePath) => {
 export const safeDeleteFile = safeDeleteUpload;
 
 // Helper to upload to Cloudinary or use local static URL fallback
-export const processFileUpload = async (file) => {
+export const processFileUpload = async (file, {privateStorage = false} = {}) => {
   if (!file || !file.path) {
     return {
       url: null,
@@ -169,13 +169,27 @@ export const processFileUpload = async (file) => {
     };
   }
 
+  if (privateStorage) {
+    const extension = path.extname(file.originalname).toLowerCase();
+    const fd = fs.openSync(file.path, 'r');
+    const bytes = Buffer.alloc(8);
+    let n;
+    try { n = fs.readSync(fd, bytes, 0, 8, 0); } finally { fs.closeSync(fd); }
+    const zip = bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    const ole = bytes.equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+    const valid = n > 0 && (extension === '.pdf' ? bytes.subarray(0,5).toString() === '%PDF-'
+      : ['.doc', '.ppt'].includes(extension) ? ole
+      : ['.docx', '.pptx', '.zip'].includes(extension) ? zip
+      : extension === '.txt' && !fs.readFileSync(file.path).includes(0));
+    if (!valid) throw new ApiError(400, 'Uploaded file content does not match its extension.');
+  }
   const isCloudinaryConfigured =
     process.env.CLOUDINARY_CLOUD_NAME &&
     process.env.CLOUDINARY_API_KEY &&
     process.env.CLOUDINARY_API_SECRET &&
     !process.env.CLOUDINARY_CLOUD_NAME.includes('your_');
 
-  if (isCloudinaryConfigured) {
+  if (isCloudinaryConfigured && !privateStorage) {
     try {
       const result = await cloudinary.uploader.upload(file.path, {
         resource_type: 'auto',

@@ -5,13 +5,21 @@ import Bookmark from '../models/Bookmark.js';
 import ApiError from '../utils/ApiError.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
-import { processFileUpload } from '../middleware/uploadMiddleware.js';
+import { publicResource, publicResources, visibilityFilter, visibleResource } from '../utils/resourceVisibility.js';
+import { processFileUpload, safeDeleteUpload } from '../middleware/uploadMiddleware.js';
 
 // Helper to escape user-provided strings before constructing regular expressions
 export const escapeRegex = (str) => {
   if (typeof str !== 'string') return '';
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 };
+
+function validExternalUrl(value) {
+  try {
+    const url = new URL(value);
+    return typeof value === 'string' && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+  } catch { return false; }
+}
 
 const ALLOWED_RESOURCE_TYPES = [
   'PDF',
@@ -150,7 +158,7 @@ export const getResources = asyncHandler(async (req, res) => {
     Resource.countDocuments(query),
     Resource.find(query)
       .populate('subject', 'name code semester')
-      .populate('uploadedBy', 'name email department semester role')
+      .populate('uploadedBy', 'name role')
       .sort(sortOption)
       .skip(skip)
       .limit(limitNum)
@@ -169,7 +177,7 @@ export const getResources = asyncHandler(async (req, res) => {
   const enhancedResources = resources.map((r) => {
     const upvotesArr = r.upvotes || [];
     return {
-      ...r,
+      ...publicResource(r),
       isBookmarked: bookmarkedIds.has(r._id.toString()),
       hasUpvoted: userIdStr ? upvotesArr.some((uid) => uid.toString() === userIdStr) : false,
       upvoteCount: r.upvoteCount || upvotesArr.length || 0,
@@ -205,9 +213,9 @@ export const getResourceById = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findById(id.trim())
+  const resource = await visibleResource(id.trim(), req.user)
     .populate('subject', 'name code semester description')
-    .populate('uploadedBy', 'name email department semester role');
+    .populate('uploadedBy', 'name role');
 
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
@@ -225,7 +233,7 @@ export const getResourceById = asyncHandler(async (req, res) => {
     hasUpvoted = !!userUpvote;
   }
 
-  const data = resource.toObject();
+  const data = publicResource(resource);
   data.isBookmarked = isBookmarked;
   data.hasUpvoted = hasUpvoted;
   data.upvoteCount = resource.upvoteCount || resource.upvotes?.length || 0;
@@ -237,6 +245,8 @@ export const getResourceById = asyncHandler(async (req, res) => {
 // @route   POST /api/resources
 // @access  Private
 export const createResource = asyncHandler(async (req, res) => {
+  let persisted = false;
+  try {
   const { title, description, subject, semester, unit, isPYQ, type, tags, resourceUrl } = req.body;
 
   // Validate subject ID is a valid string ObjectId to prevent operator injection
@@ -256,12 +266,13 @@ export const createResource = asyncHandler(async (req, res) => {
 
   // Handle file upload if present
   if (req.file) {
-    const uploadResult = await processFileUpload(req.file);
+    const uploadResult = await processFileUpload(req.file, { privateStorage: true });
     finalUrl = uploadResult.url;
     filePublicId = uploadResult.publicId;
     fileName = uploadResult.fileName;
   }
 
+  if (!req.file && finalUrl && !validExternalUrl(finalUrl)) throw new ApiError(400, 'Use a valid HTTP or HTTPS resource URL.');
   if (!finalUrl) {
     throw new ApiError(400, 'Please provide an external resource URL or upload a file.');
   }
@@ -306,19 +317,24 @@ export const createResource = asyncHandler(async (req, res) => {
     upvoteCount: 0,
   });
 
+  persisted = true;
   const populated = await Resource.findById(resource._id)
     .populate('subject', 'name code semester')
-    .populate('uploadedBy', 'name email department');
+    .populate('uploadedBy', 'name role');
 
   res.status(201).json(
     new ApiResponse(
       201,
-      populated,
+      publicResource(populated),
       isDirectPublish
         ? 'Resource uploaded and published directly!'
         : 'Resource submitted successfully! Awaiting administrator review.'
     )
   );
+  } catch (error) {
+    if (!persisted && req.file?.path) safeDeleteUpload(req.file.path);
+    throw error;
+  }
 });
 
 // @desc    Update resource details
@@ -375,7 +391,10 @@ export const updateResource = asyncHandler(async (req, res) => {
   if (type && typeof type === 'string' && ALLOWED_RESOURCE_TYPES.includes(type.trim())) {
     resource.type = type.trim();
   }
-  if (resourceUrl && typeof resourceUrl === 'string') resource.resourceUrl = resourceUrl.trim();
+  if (resourceUrl && typeof resourceUrl === 'string' && resourceUrl !== resource.resourceUrl) {
+    if (!validExternalUrl(resourceUrl)) throw new ApiError(400, 'Use a valid HTTP or HTTPS resource URL.');
+    resource.resourceUrl = resourceUrl.trim();
+  }
 
   if (tags) {
     if (typeof tags === 'string') {
@@ -391,12 +410,14 @@ export const updateResource = asyncHandler(async (req, res) => {
     if (verificationStatus && typeof verificationStatus === 'string') resource.verificationStatus = verificationStatus;
   }
 
+  // Edits to student material need moderation again.
+  if (!isAdmin) { resource.status = 'pending'; resource.verificationStatus = 'unverified'; }
   const updated = await resource.save();
   const populated = await Resource.findById(updated._id)
     .populate('subject', 'name code semester')
-    .populate('uploadedBy', 'name email department');
+    .populate('uploadedBy', 'name role');
 
-  res.status(200).json(new ApiResponse(200, populated, 'Resource updated successfully'));
+  res.status(200).json(new ApiResponse(200, publicResource(populated), 'Resource updated successfully'));
 });
 
 // @desc    Delete resource
@@ -437,8 +458,8 @@ export const incrementViewCount = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findByIdAndUpdate(
-    id.trim(),
+  const resource = await Resource.findOneAndUpdate(
+    { _id: id.trim(), ...visibilityFilter(req.user) },
     { $inc: { views: 1 } },
     { new: true }
   ).select('views');
@@ -459,7 +480,7 @@ export const toggleUpvote = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Invalid resource identifier format');
   }
 
-  const resource = await Resource.findById(id.trim());
+  const resource = await visibleResource(id.trim(), req.user);
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }
@@ -499,5 +520,5 @@ export const getMyContributions = asyncHandler(async (req, res) => {
     .populate('subject', 'name code semester')
     .sort({ createdAt: -1 });
 
-  res.status(200).json(new ApiResponse(200, contributions, 'My contributions'));
+  res.status(200).json(new ApiResponse(200, contributions.map(publicResource), 'My contributions'));
 });

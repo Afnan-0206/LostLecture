@@ -1,5 +1,6 @@
 import Bookmark from '../models/Bookmark.js';
 import Resource from '../models/Resource.js';
+import { publicResource, visibilityFilter, visibleResource } from '../utils/resourceVisibility.js';
 import ApiError from '../utils/ApiError.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
@@ -11,14 +12,15 @@ export const getMyBookmarks = asyncHandler(async (req, res) => {
   const bookmarks = await Bookmark.find({ user: req.user._id })
     .populate({
       path: 'resource',
+      match: visibilityFilter(req.user),
       populate: [
         { path: 'subject', select: 'name code semester' },
-        { path: 'uploadedBy', select: 'name department' },
+        { path: 'uploadedBy', select: 'name role' },
       ],
     })
     .sort({ createdAt: -1 });
 
-  res.status(200).json(new ApiResponse(200, bookmarks, 'User bookmarks'));
+  res.status(200).json(new ApiResponse(200, bookmarks.filter(b => b.resource).map(b => ({ _id: b._id, createdAt: b.createdAt, resource: publicResource(b.resource) })), 'User bookmarks'));
 });
 
 // @desc    Bookmark a resource
@@ -27,7 +29,7 @@ export const getMyBookmarks = asyncHandler(async (req, res) => {
 export const addBookmark = asyncHandler(async (req, res) => {
   const { resourceId } = req.params;
 
-  const resource = await Resource.findById(resourceId);
+  const resource = await visibleResource(resourceId, req.user);
   if (!resource) {
     throw new ApiError(404, 'Resource not found');
   }

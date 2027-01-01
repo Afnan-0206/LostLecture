@@ -2,6 +2,7 @@ import express from 'express';
 import {
   getResources,
   getResourceById,
+  downloadResourceById,
   createResource,
   updateResource,
   deleteResource,
@@ -21,6 +22,7 @@ router.route('/')
   .post(protect, upload.single('file'), createResource);
 
 router.get('/my-contributions', protect, getMyContributions);
+router.get('/:id/download', optionalAuth, downloadResourceById);
 
 router.route('/:id')
   .get(optionalAuth, getResourceById)

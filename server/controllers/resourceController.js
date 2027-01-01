@@ -7,8 +7,8 @@ import Bookmark from '../models/Bookmark.js';
 import ApiError from '../utils/ApiError.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
-import { publicResource, publicResources, visibilityFilter, visibleResource } from '../utils/resourceVisibility.js';
-import { processFileUpload, safeDeleteUpload, uploadDir } from '../middleware/uploadMiddleware.js';
+import { publicResource, publicResources, visibilityFilter, visibleResource, isLegacyExternalUpload } from '../utils/resourceVisibility.js';
+import { processFileUpload, safeDeleteUpload, uploadDir, uploadStorageReady } from '../middleware/uploadMiddleware.js';
 
 // Helper to escape user-provided strings before constructing regular expressions
 export const escapeRegex = (str) => {
@@ -360,6 +360,8 @@ export const updateResource = asyncHandler(async (req, res) => {
     throw new ApiError(403, 'You are not authorized to update this resource.');
   }
 
+  const previousLocalUpload=localUploadName(resource.resourceUrl);
+  const previousUrl=resource.resourceUrl;
   const {
     title,
     description,
@@ -396,6 +398,8 @@ export const updateResource = asyncHandler(async (req, res) => {
   if (resourceUrl && typeof resourceUrl === 'string' && resourceUrl !== resource.resourceUrl) {
     if (!validExternalUrl(resourceUrl)) throw new ApiError(400, 'Use a valid HTTP or HTTPS resource URL.');
     resource.resourceUrl = resourceUrl.trim();
+    resource.filePublicId = null;
+    resource.fileName = null;
   }
 
   if (tags) {
@@ -415,6 +419,9 @@ export const updateResource = asyncHandler(async (req, res) => {
   // Edits to student material need moderation again.
   if (!isAdmin) { resource.status = 'pending'; resource.verificationStatus = 'unverified'; }
   const updated = await resource.save();
+  if (previousLocalUpload && updated.resourceUrl !== previousUrl && !(await Resource.exists({resourceUrl:previousUrl}))) {
+    safeDeleteUpload(path.join(uploadDir,previousLocalUpload));
+  }
   const populated = await Resource.findById(updated._id)
     .populate('subject', 'name code semester')
     .populate('uploadedBy', 'name role');
@@ -537,8 +544,9 @@ function localUploadName(url) {
 export const downloadResourceFile = asyncHandler(async (req, res) => {
   const name = localUploadName('/uploads/' + req.params.filename);
   if (!name) throw new ApiError(404, 'File not found');
-  const resource = await Resource.findOne({resourceUrl:'/uploads/' + name, ...visibilityFilter(req.user)}).select('fileName');
-  if (!resource) throw new ApiError(404,'File not found');
+  const resource = await Resource.findOne({resourceUrl:'/uploads/' + name, ...visibilityFilter(req.user)}).select('fileName filePublicId resourceUrl');
+  if (!resource || isLegacyExternalUpload(resource)) throw new ApiError(404,'File not found');
+  if (!uploadStorageReady()) throw new ApiError(503,'Private upload storage is unavailable.');
   const root = path.resolve(uploadDir);
   const safeRoot = root.endsWith(path.sep) ? root : root + path.sep;
   const file = path.resolve(root,name);
@@ -550,4 +558,13 @@ export const downloadResourceFile = asyncHandler(async (req, res) => {
   res.set('Cache-Control','private, no-store');
   res.set('X-Content-Type-Options','nosniff');
   res.download(realFile,resource.fileName || name);
+});
+
+export const downloadResourceById = asyncHandler(async (req,res,next) => {
+  const resource=await visibleResource(req.params.id,req.user);
+  if (!resource || isLegacyExternalUpload(resource)) throw new ApiError(404,'File not found');
+  const filename=localUploadName(resource.resourceUrl);
+  if (!filename) throw new ApiError(404,'File not found');
+  req.params.filename=filename;
+  return downloadResourceFile(req,res,next);
 });

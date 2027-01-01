@@ -45,7 +45,7 @@ test('real Mongo moderation integration and private file downloads',{skip:!fixtu
   for(const status of ['approved','pending','rejected']){
     const file=marker+'-'+status+'.txt';files.push(file);await fs.writeFile(path.join(uploadDir,file),'Synthetic proof '+status);
     rows.push(await Resource.create({title:marker+' '+status,subject:subject._id,semester:1,type:'Notes',resourceUrl:'/uploads/'+file,fileName:status+'.txt',uploadedBy:owner._id,status,
-      upvotes:[stranger._id],filePublicId:'internal-cloud-id'}));
+      upvotes:[stranger._id]}));
   }
   const orphan=marker+'-orphan.txt';files.push(orphan);await fs.writeFile(path.join(uploadDir,orphan),'Synthetic orphan');
   const collection=await Collection.create({title:'Synthetic collection',subject:subject._id,semester:1,resources:rows.map(x=>x._id),createdBy:owner._id});
@@ -74,7 +74,7 @@ test('real Mongo moderation integration and private file downloads',{skip:!fixtu
         const result=await call('/api/resources/'+row._id+'/'+action,user,action==='view'?'POST':'GET');
         assert.equal(result.status,permitted?200:404,name+' '+row.status+' '+action);
       }
-      const download=await call(row.resourceUrl,user);assert.equal(download.status,permitted?200:404,name+' '+row.status+' download');
+      const download=await call('/api/resources/'+row._id+'/download',user);assert.equal(download.status,permitted?200:404,name+' '+row.status+' download');
       if(permitted){assert.match(download.headers.get('content-disposition'),/^attachment/);assert.equal(await download.text(),'Synthetic proof '+row.status);}
       if(user){
         const bookmark=await call('/api/bookmarks/'+row._id,user,'POST');assert.equal(bookmark.status,permitted?201:404);
@@ -103,6 +103,15 @@ test('real Mongo moderation integration and private file downloads',{skip:!fixtu
   assert.equal(removed.status,200);
   await assert.rejects(fs.access(path.join(uploadDir,files[2])));
 
+  // Legacy Cloudinary uploads remain external and cannot be revoked by this app,
+  // but no student/public response can disclose the bypass URL.
+  const legacy=await Resource.create({title:'Legacy synthetic',subject:subject._id,semester:1,type:'PDF',
+    resourceUrl:'https://res.cloudinary.com/synthetic/file.pdf',filePublicId:'legacy-id',uploadedBy:owner._id,status:'approved'});
+  const legacyDetail=(await (await call('/api/resources/'+legacy._id,null)).json()).data;
+  assert.equal(legacyDetail.resourceUrl,'');assert.equal(legacyDetail.downloadAvailable,false);
+  assert.equal((await call('/api/resources/'+legacy._id+'/download',owner)).status,404);
+  const legacyList=(await (await call('/api/resources?search=Legacy%20synthetic',null)).json()).data.resources[0];
+  assert.equal(legacyList.resourceUrl,'');assert.equal(legacyList.downloadAvailable,false);
   // Real multipart validation and private storage; no actual Cloudinary or AI provider.
   async function upload(content,mime,filename) {
     const data=new FormData();data.set('title','Synthetic upload');data.set('subject',String(subject._id));data.set('semester','1');data.set('type','PDF');

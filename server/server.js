@@ -6,6 +6,7 @@ import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import { optionalAuth } from './middleware/authMiddleware.js';
+import { uploadStorageReady } from './middleware/uploadMiddleware.js';
 import { downloadResourceFile } from './controllers/resourceController.js';
 
 // Database & Seed
@@ -172,6 +173,7 @@ app.get('/api/health', (req, res) => {
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
       environment: process.env.NODE_ENV || 'development',
+      privateUploadsReady: uploadStorageReady(),
     },
   });
 });

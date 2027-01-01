@@ -57,9 +57,9 @@ export const createReport = asyncHandler(async (req, res) => {
 // @access  Private
 export const getMyReports = asyncHandler(async (req, res) => {
   const reports = await Report.find({ reportedBy: req.user._id })
-    .populate({path:'resource', select:'title resourceUrl type subject', match:visibilityFilter(req.user)})
+    .populate({path:'resource', select:'title resourceUrl type subject filePublicId', match:visibilityFilter(req.user)})
     .sort({ createdAt: -1 });
 
-  res.status(200).json(new ApiResponse(200, reports, 'My submitted reports'));
+  res.status(200).json(new ApiResponse(200, reports.map(report=>({...report.toObject(),resource:publicResource(report.resource)})), 'My submitted reports'));
 });
 

@@ -4,10 +4,20 @@ import fs from 'fs';
 import ApiError from '../utils/ApiError.js';
 import cloudinary from '../config/cloudinary.js';
 
-// Ensure uploads folder exists
-export const uploadDir = path.resolve('uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+// Production storage is an explicit, already mounted private directory. Never
+// silently create an ephemeral upload folder when the production mount is missing.
+const development = process.env.NODE_ENV !== 'production';
+const configured = process.env.PRIVATE_UPLOAD_DIR?.trim();
+export const uploadDir = path.resolve(configured || 'uploads');
+if (development && !fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, {recursive:true,mode:0o700});
+export function uploadStorageReady() {
+  if (!development && (!configured || !path.isAbsolute(configured))) return false;
+  try {
+    const stat=fs.lstatSync(uploadDir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    fs.accessSync(uploadDir,fs.constants.R_OK|fs.constants.W_OK|fs.constants.X_OK);
+    return true;
+  } catch {return false;}
 }
 
 // Allowed MIME types
@@ -23,6 +33,7 @@ const ALLOWED_MIME_TYPES = [
 
 export const storage = multer.diskStorage({
   destination: (req, file, cb) => {
+    if (!uploadStorageReady()) return cb(new ApiError(503,"Private upload storage is unavailable."));
     cb(null, uploadDir);
   },
   filename: (req, file, cb) => {
@@ -170,6 +181,7 @@ export const processFileUpload = async (file, {privateStorage = false} = {}) => 
   }
 
   if (privateStorage) {
+    if (!uploadStorageReady()) throw new ApiError(503,"Private upload storage is unavailable.");
     const extension = path.extname(file.originalname).toLowerCase();
     // Restrict even internal Multer metadata to the configured upload root.
     const resolvedBase = path.resolve(uploadDir);
@@ -190,7 +202,12 @@ export const processFileUpload = async (file, {privateStorage = false} = {}) => 
         if (fs.fstatSync(fd).size > 25 * 1024 * 1024) throw new ApiError(400, 'Uploaded text is too large.');
         // Read the same descriptor, not another attacker-controlled path.
         const data = Buffer.alloc(fs.fstatSync(fd).size);
-        fs.readSync(fd, data, 0, data.length, 0);
+        let offset=0;
+        while (offset<data.length) {
+          const count=fs.readSync(fd,data,offset,data.length-offset,offset);
+          if (!count) throw new ApiError(400,'Incomplete text upload.');
+          offset+=count;
+        }
         try { textContent = new TextDecoder('utf-8',{fatal:true}).decode(data); } catch { /* invalid UTF-8 */ }
       }
     } finally { fs.closeSync(fd); }

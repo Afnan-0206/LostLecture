@@ -91,3 +91,36 @@ test('private upload signature check rejects out-of-root metadata', async () => 
   const {processFileUpload}=await import('../middleware/uploadMiddleware.js');
   await assert.rejects(processFileUpload({path:'package.json',originalname:'example.txt'}, {privateStorage:true}), /Invalid upload location/);
 });
+
+
+test('legacy externally hosted file is quarantined without claiming third-party deletion',async()=>{
+  const {publicResource}=await import('../utils/resourceVisibility.js');
+  const legacy=publicResource({resourceUrl:'https://res.cloudinary.com/synthetic/file.pdf',filePublicId:'private-id',title:'Fixture'});
+  assert.equal(legacy.resourceUrl,'');assert.equal(legacy.downloadAvailable,false);assert(!('filePublicId' in legacy));
+  assert.equal(publicResource({resourceUrl:'https://example.invalid/reference'}).downloadAvailable,true);
+});
+
+test('production storage without a configured mounted directory refuses upload readiness',async()=>{
+  const {execFileSync}=await import('node:child_process');
+  const output=execFileSync(process.execPath,['--input-type=module','-e',
+    "import { uploadStorageReady } from './middleware/uploadMiddleware.js'; console.log(uploadStorageReady())"],
+    {env:{...process.env,NODE_ENV:'production',PRIVATE_UPLOAD_DIR:''},encoding:'utf8'});
+  assert.equal(output.trim(),'false');
+});
+
+
+test('production private upload storage requires a real writable directory, not a symlink',async t=>{
+  const {execFileSync}=await import('node:child_process');
+  const fs=await import('node:fs/promises');
+  const os=await import('node:os');
+  const path=await import('node:path');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'lostlecture-fixture-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const mount=path.join(root,'real');await fs.mkdir(mount);
+  const link=path.join(root,'link');await fs.symlink(mount,link);
+  const check=directory=>execFileSync(process.execPath,['--input-type=module','-e',
+    "import { uploadStorageReady } from './middleware/uploadMiddleware.js'; console.log(uploadStorageReady())"],
+    {env:{...process.env,NODE_ENV:'production',PRIVATE_UPLOAD_DIR:directory},encoding:'utf8'}).trim();
+  assert.equal(check(mount),'true');assert.equal(check(link),'false');
+  assert.equal(check(path.join(root,'missing')),'false');
+});

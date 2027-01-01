@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'server/**'
+      - 'client/**'
       - '.github/workflows/moderation-checks.yml'
 permissions:
   contents: read
@@ -34,3 +35,7 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci --ignore-scripts
       - run: node --test tests/moderationVisibility.test.js tests/moderationMongo.test.js tests/pathTraversal.test.js
+      - run: npm ci --ignore-scripts
+        working-directory: client
+      - run: npm run build
+        working-directory: client

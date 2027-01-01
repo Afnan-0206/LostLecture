@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import Resource from '../models/Resource.js';
-import { publicResources } from '../utils/resourceVisibility.js';
+import { publicResources, publicResource } from '../utils/resourceVisibility.js';
 import Collection from '../models/Collection.js';
 import Subject from '../models/Subject.js';
 import ApiError from '../utils/ApiError.js';
@@ -37,10 +37,10 @@ export const getCollections = asyncHandler(async (req, res) => {
   const collections = await Collection.find(query)
     .populate('subject', 'name code semester')
     .populate('createdBy', 'name role department')
-    .populate({path:'resources', match:publicResources, select:'title type semester resourceUrl views'})
+    .populate({path:'resources', match:publicResources, select:'title type semester resourceUrl views filePublicId'})
     .sort({ createdAt: -1 });
 
-  res.status(200).json(new ApiResponse(200, collections, 'Collections retrieved'));
+  res.status(200).json(new ApiResponse(200, collections.map(c=>({...c.toObject(),resources:c.resources.map(publicResource)})), 'Collections retrieved'));
 });
 
 // @desc    Get single collection details
@@ -58,7 +58,7 @@ export const getCollectionById = asyncHandler(async (req, res) => {
     .populate({
       path: 'resources',
       match: publicResources,
-      select:'title type semester resourceUrl views subject uploadedBy',
+      select:'title type semester resourceUrl views subject uploadedBy filePublicId',
       populate: [
         { path: 'subject', select: 'name code' },
         { path: 'uploadedBy', select: 'name' },
@@ -69,7 +69,7 @@ export const getCollectionById = asyncHandler(async (req, res) => {
     throw new ApiError(404, 'Collection not found');
   }
 
-  res.status(200).json(new ApiResponse(200, collection, 'Collection details'));
+  res.status(200).json(new ApiResponse(200, {...collection.toObject(),resources:collection.resources.map(publicResource)}, 'Collection details'));
 });
 
 // @desc    Create a new study collection / survival pack

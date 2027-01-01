@@ -1,6 +1,6 @@
+import mongoose from 'mongoose';
 import Comment from '../models/Comment.js';
-import Resource from '../models/Resource.js';
-import { publicResource, visibilityFilter, visibleResource } from '../utils/resourceVisibility.js';
+import { visibleResource } from '../utils/resourceVisibility.js';
 import ApiError from '../utils/ApiError.js';
 import ApiResponse from '../utils/ApiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
@@ -11,8 +11,9 @@ import asyncHandler from '../utils/asyncHandler.js';
 export const getComments = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
-  if (!(await visibleResource(id, req.user))) throw new ApiError(404, 'Resource not found');
-  const comments = await Comment.find({ resource: id })
+  const resource = await visibleResource(id, req.user);
+  if (!resource) throw new ApiError(404, 'Resource not found');
+  const comments = await Comment.find({ resource: resource._id })
     .populate('user', 'name role')
     .sort({ createdAt: 1 });
 
@@ -35,12 +36,19 @@ export const addComment = asyncHandler(async (req, res) => {
     throw new ApiError(404, 'Resource not found');
   }
 
-  if (parentComment && !(await Comment.findOne({_id: parentComment, resource: id}))) throw new ApiError(404, 'Parent comment not found');
+  let parentId = null;
+  if (parentComment != null && parentComment !== '') {
+    if (typeof parentComment !== 'string' || !/^[a-fA-F0-9]{24}$/.test(parentComment)) {
+      throw new ApiError(400, 'Invalid parent comment identifier');
+    }
+    parentId = new mongoose.Types.ObjectId(parentComment);
+    if (!(await Comment.findOne({_id: parentId, resource: resource._id}))) throw new ApiError(404, 'Parent comment not found');
+  }
   const comment = await Comment.create({
-    resource: id,
+    resource: resource._id,
     user: req.user._id,
     content: content.trim(),
-    parentComment: parentComment || null,
+    parentComment: parentId,
   });
 
   const populated = await Comment.findById(comment._id).populate(
@@ -56,9 +64,10 @@ export const addComment = asyncHandler(async (req, res) => {
 // @access  Private (Owner or Admin)
 export const deleteComment = asyncHandler(async (req, res) => {
   const { id, commentId } = req.params;
-  if (!(await visibleResource(id, req.user))) throw new ApiError(404, 'Resource not found');
-
-  const comment = await Comment.findOne({_id: commentId, resource: id});
+  const resource = await visibleResource(id, req.user);
+  if (!resource) throw new ApiError(404, 'Resource not found');
+  if (typeof commentId !== 'string' || !/^[a-fA-F0-9]{24}$/.test(commentId)) throw new ApiError(404,'Comment not found');
+  const comment = await Comment.findOne({_id: new mongoose.Types.ObjectId(commentId), resource: resource._id});
   if (!comment) {
     throw new ApiError(404, 'Comment not found');
   }

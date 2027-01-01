@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import cookieParser from 'cookie-parser';
 import jwt from 'jsonwebtoken';
 import fs from 'node:fs/promises';
@@ -49,7 +50,7 @@ test('real Mongo moderation integration and private file downloads',{skip:!fixtu
   const orphan=marker+'-orphan.txt';files.push(orphan);await fs.writeFile(path.join(uploadDir,orphan),'Synthetic orphan');
   const collection=await Collection.create({title:'Synthetic collection',subject:subject._id,semester:1,resources:rows.map(x=>x._id),createdBy:owner._id});
   await Bookmark.create({user:stranger._id,resource:rows[1]._id}); // stale hidden bookmark
-  const app=express();app.use(express.json());app.use(cookieParser());app.use(csrfProtection);
+  const app=express();app.use(rateLimit({windowMs:60000,max:1000}));app.use(express.json());app.use(cookieParser());app.use(csrfProtection);
   app.use('/api/resources',resourceRoutes);app.use('/api/bookmarks',bookmarkRoutes);app.use('/api/collections',collectionRoutes);
   app.get('/uploads/:filename',optionalAuth,downloadResourceFile);app.use(errorHandler);
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
@@ -88,6 +89,8 @@ test('real Mongo moderation integration and private file downloads',{skip:!fixtu
       assert.equal(bookmarks.length,name==='owner'||name==='admin'?3:1);
     }
   }
+  const injected=await call('/api/resources/'+rows[0]._id+'/comments',stranger,'POST',{content:'Synthetic',parentComment:{$ne:null}});
+  assert.equal(injected.status,400);
   const cookie=await fetch(base+rows[1].resourceUrl,{headers:{Cookie:'lostlecture_token='+encryptCookieToken(token(owner))}});
   assert.equal(cookie.status,200,'encrypted owner cookie should authorize direct download');
   const publicCollection=await call('/api/collections/'+collection._id,null);

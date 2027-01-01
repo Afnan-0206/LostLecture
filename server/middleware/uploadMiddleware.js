@@ -171,16 +171,35 @@ export const processFileUpload = async (file, {privateStorage = false} = {}) => 
 
   if (privateStorage) {
     const extension = path.extname(file.originalname).toLowerCase();
-    const fd = fs.openSync(file.path, 'r');
+    // Restrict even internal Multer metadata to the configured upload root.
+    const resolvedBase = path.resolve(uploadDir);
+    const safeBase = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
+    const resolvedFile = path.resolve(file.path);
+    if (!resolvedFile.startsWith(safeBase)) throw new ApiError(400, 'Invalid upload location.');
+    if (!fs.lstatSync(resolvedFile).isFile()) throw new ApiError(400, 'Invalid upload file.');
+    const canonicalBase = fs.realpathSync(resolvedBase) + path.sep;
+    const canonicalFile = fs.realpathSync(resolvedFile);
+    if (!canonicalFile.startsWith(canonicalBase)) throw new ApiError(400, 'Invalid upload location.');
+    const fd = fs.openSync(canonicalFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
     const bytes = Buffer.alloc(8);
     let n;
-    try { n = fs.readSync(fd, bytes, 0, 8, 0); } finally { fs.closeSync(fd); }
+    let textContent = null;
+    try {
+      n = fs.readSync(fd, bytes, 0, 8, 0);
+      if (extension === '.txt') {
+        if (fs.fstatSync(fd).size > 25 * 1024 * 1024) throw new ApiError(400, 'Uploaded text is too large.');
+        // Read the same descriptor, not another attacker-controlled path.
+        const data = Buffer.alloc(fs.fstatSync(fd).size);
+        fs.readSync(fd, data, 0, data.length, 0);
+        try { textContent = new TextDecoder('utf-8',{fatal:true}).decode(data); } catch { /* invalid UTF-8 */ }
+      }
+    } finally { fs.closeSync(fd); }
     const zip = bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
     const ole = bytes.equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
     const valid = n > 0 && (extension === '.pdf' ? bytes.subarray(0,5).toString() === '%PDF-'
       : ['.doc', '.ppt'].includes(extension) ? ole
       : ['.docx', '.pptx', '.zip'].includes(extension) ? zip
-      : extension === '.txt' && !fs.readFileSync(file.path).includes(0));
+      : extension === '.txt' && textContent !== null && !textContent.includes('\x00'));
     if (!valid) throw new ApiError(400, 'Uploaded file content does not match its extension.');
   }
   const isCloudinaryConfigured =

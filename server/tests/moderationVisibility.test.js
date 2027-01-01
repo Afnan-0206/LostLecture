@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import mongoose from 'mongoose';
 import Resource from '../models/Resource.js';
 import Bookmark from '../models/Bookmark.js';
@@ -26,7 +27,7 @@ test('resource endpoint role matrix: hidden review state is never returned to a 
   t.mock.method(Resource.prototype,'save',async function(){return this;});
   const prior=process.env.GEMINI_API_KEY;delete process.env.GEMINI_API_KEY;
   t.after(()=>{if(prior!==undefined)process.env.GEMINI_API_KEY=prior;});
-  const app=express();app.use((req,res,next)=>{req.user=actors[req.headers['x-actor']];next();});
+  const app=express();app.use(rateLimit({windowMs:60000,max:1000}));app.use((req,res,next)=>{req.user=actors[req.headers['x-actor']];next();});
   app.get('/resource/:id',getResourceById);
   app.post('/resource/:id/view',incrementViewCount);
   app.get('/resource/:id/comments',getComments);
@@ -70,7 +71,7 @@ test('private download handler verifies moderation, no-store attachment and deni
     const visible=row && (row.status==='approved'||(!q.status && (!q.$or||q.$or.some(x=>String(x.uploadedBy)===String(owner)))));
     return {select:async()=>visible?{fileName:'synthetic.txt'}:null};
   });
-  const app=express();
+  const app=express();app.use(rateLimit({windowMs:60000,max:1000}));
   app.use((req,res,next)=>{req.user=actors[req.headers['x-actor']];next();});
   app.get('/uploads/:filename',downloadResourceFile);app.use(errorHandler);
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
@@ -83,4 +84,10 @@ test('private download handler verifies moderation, no-store attachment and deni
       if(permitted){assert.equal(await response.text(),'synthetic document');assert.match(response.headers.get('content-disposition'),/^attachment/);assert.match(response.headers.get('cache-control'),/no-store/);}
     }
   }
+});
+
+
+test('private upload signature check rejects out-of-root metadata', async () => {
+  const {processFileUpload}=await import('../middleware/uploadMiddleware.js');
+  await assert.rejects(processFileUpload({path:'package.json',originalname:'example.txt'}, {privateStorage:true}), /Invalid upload location/);
 });
